@@ -1758,3 +1758,26 @@ def test_cpu_mla_rejects_quantized_kv_cache() -> None:
     assert "MLA" in _select_attn_backend("auto", use_mla=True)
     with pytest.raises(ValueError, match="fp8"):
         _select_attn_backend("fp8", use_mla=True)
+
+
+def test_cpu_attn_scheduler_empty_workitems() -> None:
+    """Ensure schedule() handles empty workitems and empty reduce_workitems cleanly."""
+    isa = get_attn_isa(dtype=torch.float32)
+    for num_reqs, seq_lens_list, query_loc_list, enable_kv_split in [
+        (0, [], [0], False),
+        (1, [16], [0, 16], True),
+    ]:
+        metadata = cpu_attn_get_scheduler_metadata(
+            num_reqs=num_reqs,
+            num_heads=4,
+            num_kv_heads=4,
+            head_dim=64,
+            seq_lens=torch.tensor(seq_lens_list, dtype=torch.int32),
+            dtype=torch.float32,
+            query_start_loc=torch.tensor(query_loc_list, dtype=torch.int32),
+            causal=True,
+            sliding_window_size=-1,
+            isa=isa,
+            enable_kv_split=enable_kv_split,
+        )
+        assert metadata.numel() > 0
