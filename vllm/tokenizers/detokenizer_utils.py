@@ -113,9 +113,15 @@ def decode_utf8_with_offsets(pieces: list[bytes]) -> tuple[str, list[int]]:
 def decode_sentencepiece_with_offsets(
     sp_model, token_ids: list[int]
 ) -> tuple[str, list[int]]:
-    proto = sentencepiece_pb2.SentencePieceText.FromString(
-        sp_model.decode_ids_as_serialized_proto(token_ids)
-    )
+    if not token_ids:
+        return "", []
+    decode_ids_as_proto = getattr(sp_model, "decode_ids_as_proto", None)
+    if callable(decode_ids_as_proto):
+        proto = decode_ids_as_proto(token_ids)
+    else:
+        proto = sentencepiece_pb2.SentencePieceText.FromString(
+            sp_model.decode_ids_as_serialized_proto(token_ids)
+        )
     byte_to_char = [0]
     for index, char in enumerate(proto.text):
         byte_to_char.extend([index] * (len(char.encode("utf-8")) - 1))

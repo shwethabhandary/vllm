@@ -7,6 +7,8 @@ from typing import Any, cast
 
 import pybase64 as base64
 import pytest
+import sentencepiece as spm
+from sentencepiece import sentencepiece_pb2
 from tokenizers import AddedToken, Tokenizer, decoders, models
 from transformers import AutoTokenizer, PythonBackend, TokenizersBackend
 from transformers.convert_slow_tokenizer import bytes_to_unicode
@@ -15,6 +17,7 @@ from vllm.sampling_params import SamplingParams
 from vllm.tokenizers.detokenizer_utils import (
     convert_ids_list_to_tokens,
     convert_prompt_ids_to_tokens,
+    decode_sentencepiece_with_offsets,
     decode_token_ids_with_offsets,
     detokenize_incrementally,
 )
@@ -209,6 +212,50 @@ def test_decode_offsets_kimi_audio(tmp_path, raw, text, starts, skip_special_tok
         )
         == expected
     )
+
+
+def test_decode_offsets_sentencepiece(tmp_path):
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text("Hello world!\nThe quick brown fox jumps.\n" * 50)
+    prefix = tmp_path / "spm"
+    spm.SentencePieceTrainer.train(
+        input=str(corpus),
+        model_prefix=str(prefix),
+        vocab_size=300,
+        byte_fallback=True,
+        model_type="bpe",
+        minloglevel=2,
+    )
+    sp = spm.SentencePieceProcessor(model_file=f"{prefix}.model")
+
+    class _ProtoOnlySP:
+        """Exposes only sentencepiece >= 0.2.3's decode_ids_as_proto API."""
+
+        def decode_ids_as_proto(self, ids: list[int]):
+            return sentencepiece_pb2.SentencePieceText.FromString(
+                sp.decode(ids, out_type="serialized_proto")
+            )
+
+    class _SerializedOnlySP:
+        """Exposes only sentencepiece <= 0.2.1's serialized proto API."""
+
+        def decode_ids_as_serialized_proto(self, ids: list[int]):
+            return sp.decode(ids, out_type="serialized_proto")
+
+    for model in (sp, _ProtoOnlySP(), _SerializedOnlySP()):
+        assert decode_sentencepiece_with_offsets(model, []) == ("", [])
+        for text in ("Hello world", "𐍈x", "你x"):
+            ids = sp.encode(text)
+            actual, offsets = decode_sentencepiece_with_offsets(model, ids)
+            assert actual == text
+            assert len(offsets) == len(ids)
+            assert offsets[0] == 0
+            assert offsets == sorted(offsets)
+            if text.endswith("x"):
+                assert offsets[-1] == len(text) - 1
+            else:
+                last_piece = sp.id_to_piece(ids[-1]).replace("▁", " ")
+                assert offsets[-1] == len(text) - len(last_piece)
 
 
 def _run_incremental_decode(
